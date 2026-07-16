@@ -1,0 +1,141 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Temporal AI Agent Lambda POC - Durable AI agent on AWS Lambda (SAM)
+
+Parameters:
+  HostedZoneId:
+    Type: String
+    Description: Route53 Hosted Zone ID for projects.lauraesteves.com
+  CertificateArn:
+    Type: String
+    Description: ACM certificate ARN for *.projects.lauraesteves.com
+  DomainName:
+    Type: String
+    Default: temporal-ai-poc.projects.lauraesteves.com
+    Description: Custom domain name to map to the HTTP API
+  OpenAiApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: OpenAI-compatible API key. Leave empty to run the deterministic mock model.
+  OpenAiBaseUrl:
+    Type: String
+    Default: 'https://api.openai.com/v1'
+  OpenAiModel:
+    Type: String
+    Default: 'gpt-4.1-mini'
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 30
+    MemorySize: 256
+    Environment:
+      Variables:
+        AGENT_TASKS_TABLE: !Ref AgentTasksTable
+        IS_OFFLINE: ''
+        DYNAMODB_ENDPOINT: ''
+        OPENAI_API_KEY: !Ref OpenAiApiKey
+        OPENAI_BASE_URL: !Ref OpenAiBaseUrl
+        OPENAI_MODEL: !Ref OpenAiModel
+
+Resources:
+
+  AgentHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      Domain:
+        DomainName: !Ref DomainName
+        CertificateArn: !Ref CertificateArn
+        Route53:
+          HostedZoneId: !Ref HostedZoneId
+
+  AgentTasksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: temporal-ai-agent-tasks
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  StartAgentTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: agent.startHandler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AgentTasksTable
+      Events:
+        StartAgentTaskApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AgentHttpApi
+            Path: /agent-tasks
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2020
+        EntryPoints:
+          - src/controllers/agent.ts
+
+  GetAgentTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: agent.statusHandler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AgentTasksTable
+      Events:
+        GetAgentTaskApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AgentHttpApi
+            Path: /agent-tasks/{id}
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2020
+        EntryPoints:
+          - src/controllers/agent.ts
+
+  ApproveAgentTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: agent.approveHandler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AgentTasksTable
+      Events:
+        ApproveAgentTaskApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AgentHttpApi
+            Path: /agent-tasks/{id}/approve
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2020
+        EntryPoints:
+          - src/controllers/agent.ts
+
+Outputs:
+  ApiUrl:
+    Description: Default HTTP API invoke URL (prod stage)
+    Value: !Sub https://${AgentHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+  CustomDomainUrl:
+    Description: Custom domain URL
+    Value: !Sub https://${DomainName}
